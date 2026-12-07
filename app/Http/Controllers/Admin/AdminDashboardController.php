@@ -31,12 +31,11 @@ class AdminDashboardController extends Controller
         // === TAMBAHAN: AUTO BATALKAN JADWAL SAAT MEMBUKA DASHBOARD ===
         // ============================================================
         // Ini akan menjalankan perintah 'jadwal:auto-batal' di background
-        // setiap kali Admin membuka halaman ini.
         Artisan::call('jadwal:auto-batal');
         // ============================================================
 
 
-        // --- PERBAIKAN DISINI: Mengambil Data Real untuk Dashboard ---
+        // Mengambil Data Real untuk Dashboard ---
 
         // 1. Statistik Ringkas
         $totalPasien = Pasien::count();

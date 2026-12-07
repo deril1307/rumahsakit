@@ -4,13 +4,9 @@ use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\Admin\AdminDashboardController;
 use App\Http\Controllers\Kepala\KepalaLaporanController;
-// PENTING: Tambahkan ini agar JadwalController dikenali
 use App\Http\Controllers\Admin\JadwalController;
-// PENTING: Tambahkan ini untuk TerapisDashboardController
 use App\Http\Controllers\Terapis\TerapisDashboardController;
-// PENTING: Tambahkan ini untuk KepalaDashboardController agar route dashboard kepala berfungsi
 use App\Http\Controllers\Kepala\KepalaDashboardController; 
-// PENTING: Import Model Jadwal untuk pengecekan notifikasi
 use App\Models\Jadwal; 
 
 use Illuminate\Support\Facades\Route;
@@ -38,7 +34,6 @@ Route::middleware(['auth', 'verified', 'role:admin'])->group(function () {
     // Dashboard Admin
     Route::get('/admin/dashboard', [AdminDashboardController::class, 'index'])
          ->name('admin.dashboard');
-
     // Manajemen Users
     Route::get('/admin/users', [AdminDashboardController::class, 'usersIndex'])
          ->name('admin.users.index');
