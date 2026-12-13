@@ -21,48 +21,62 @@ class TerapisDashboardController extends Controller
      */
     public function index(Request $request)
     {
-        // 1. Ambil Statistik Harian (Tetap fokus ke hari ini untuk Card Statistik Atas)
-        // Ini penting agar terapis tetap tahu beban kerja HARI INI meskipun sedang melihat filter lain
-        $jadwalNyataHariIni = Jadwal::where('user_id', Auth::id())
-            ->whereDate('tanggal', Carbon::today())
-            ->get();
+        $userId = Auth::id();
+        $today = Carbon::today()->toDateString();
 
-        $totalPasienHariIni = $jadwalNyataHariIni->count();
-        $pasienSelesai = $jadwalNyataHariIni->where('status', 'selesai')->count();
-        $pasienMenunggu = $jadwalNyataHariIni->whereIn('status', ['terjadwal', 'pending'])->count();
-        $pasienDitunda = $jadwalNyataHariIni->where('status', 'ditunda')->count(); // Statistik untuk status Ditunda
+        // 1. Ambil Statistik Harian dengan 1 query agregat (index user_id + tanggal terpakai)
+        $stats = Jadwal::where('user_id', $userId)
+            ->where('tanggal', $today)
+            ->selectRaw("
+                COUNT(*) as total_hari_ini,
+                SUM(status = 'selesai') as selesai,
+                SUM(status IN ('terjadwal', 'pending')) as menunggu,
+                SUM(status = 'ditunda') as ditunda
+            ")
+            ->first();
 
-        // 2. Logika Filter untuk Tabel Jadwal
-        $filter = $request->input('filter', 'today'); // Default 'today' jika tidak ada input
-        $query = Jadwal::with('pasien')->where('user_id', Auth::id());
+        $totalPasienHariIni = (int) ($stats->total_hari_ini ?? 0);
+        $pasienSelesai = (int) ($stats->selesai ?? 0);
+        $pasienMenunggu = (int) ($stats->menunggu ?? 0);
+        $pasienDitunda = (int) ($stats->ditunda ?? 0);
+
+        // 2. Logika Filter untuk Tabel Jadwal (pakai where/whereBetween agar index terpakai)
+        $filter = $request->input('filter', 'today');
+        $query = Jadwal::with('pasien:id,nama,no_rm')->where('user_id', $userId);
         $labelFilter = 'Hari Ini';
 
         switch ($filter) {
             case 'week':
-                // Jadwal Minggu Ini (Senin - Minggu)
-                $query->whereBetween('tanggal', [Carbon::now()->startOfWeek(), Carbon::now()->endOfWeek()]);
+                $query->whereBetween('tanggal', [
+                    Carbon::now()->startOfWeek()->toDateString(),
+                    Carbon::now()->endOfWeek()->toDateString(),
+                ]);
                 $labelFilter = 'Minggu Ini';
                 break;
             case 'month':
-                // Jadwal Bulan Ini
-                $query->whereMonth('tanggal', Carbon::now()->month)
-                      ->whereYear('tanggal', Carbon::now()->year);
+                $query->whereBetween('tanggal', [
+                    Carbon::now()->startOfMonth()->toDateString(),
+                    Carbon::now()->endOfMonth()->toDateString(),
+                ]);
                 $labelFilter = 'Bulan Ini (' . Carbon::now()->translatedFormat('F Y') . ')';
                 break;
             case '3months':
-                // Jadwal 3 Bulan Ke Depan
-                $query->whereBetween('tanggal', [Carbon::now(), Carbon::now()->addMonths(3)]);
+                $query->whereBetween('tanggal', [
+                    $today,
+                    Carbon::now()->addMonths(3)->toDateString(),
+                ]);
                 $labelFilter = '3 Bulan Ke Depan';
                 break;
             case '6months':
-                // Jadwal 6 Bulan Ke Depan
-                $query->whereBetween('tanggal', [Carbon::now(), Carbon::now()->addMonths(6)]);
+                $query->whereBetween('tanggal', [
+                    $today,
+                    Carbon::now()->addMonths(6)->toDateString(),
+                ]);
                 $labelFilter = '6 Bulan Ke Depan';
                 break;
             case 'today':
             default:
-                // Default: Jadwal Hari Ini
-                $query->whereDate('tanggal', Carbon::today());
+                $query->where('tanggal', $today);
                 $labelFilter = 'Hari Ini (' . Carbon::now()->translatedFormat('d M Y') . ')';
                 break;
         }
@@ -72,15 +86,14 @@ class TerapisDashboardController extends Controller
                             ->orderBy('jam_mulai', 'asc')
                             ->get();
 
-        // Kirim semua data ke view
         return view('terapis.dashboard', compact(
-            'jadwalList',        // Data untuk tabel (bisa berubah sesuai filter)
-            'totalPasienHariIni', // Data statistik (tetap hari ini)
-            'pasienSelesai',      // Data statistik (tetap hari ini)
-            'pasienMenunggu',     // Data statistik (tetap hari ini)
-            'pasienDitunda',      // Data statistik (tetap hari ini - BARU)
-            'filter',             // Untuk menjaga pilihan dropdown tetap terpilih
-            'labelFilter'         // Untuk judul tabel yang dinamis
+            'jadwalList',
+            'totalPasienHariIni',
+            'pasienSelesai',
+            'pasienMenunggu',
+            'pasienDitunda',
+            'filter',
+            'labelFilter'
         ));
     }
 
@@ -112,8 +125,8 @@ class TerapisDashboardController extends Controller
         ]);
 
         // --- MULAI LOGIKA NOTIFIKASI KE ADMIN ---
-        // 1. Cari semua user dengan role 'admin'
-        $admins = User::role('admin')->get();
+        // 1. Cari semua user dengan role 'admin' (hanya kolom minimal)
+        $admins = User::role('admin')->select('id', 'name', 'email')->get();
 
         // 2. Kirim notifikasi ke semua admin yang ditemukan
         if ($admins->count() > 0) {

@@ -3,11 +3,12 @@
 namespace App\Exports;
 
 use App\Models\Jadwal;
-use Maatwebsite\Excel\Concerns\FromCollection;
+use Maatwebsite\Excel\Concerns\FromQuery;
+use Maatwebsite\Excel\Concerns\WithChunkReading;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 
-class LaporanExport implements FromCollection, WithHeadings, WithMapping
+class LaporanExport implements FromQuery, WithChunkReading, WithHeadings, WithMapping
 {
     protected $startDate;
     protected $endDate;
@@ -22,9 +23,9 @@ class LaporanExport implements FromCollection, WithHeadings, WithMapping
         $this->jenisTerapi = $jenisTerapi;
     }
 
-    public function collection()
+    public function query()
     {
-        $query = Jadwal::with(['pasien', 'terapis'])
+        $query = Jadwal::with(['pasien:id,nama,no_rm', 'terapis:id,name'])
             ->whereBetween('tanggal', [$this->startDate, $this->endDate]);
 
         // Filter Terapis
@@ -37,7 +38,12 @@ class LaporanExport implements FromCollection, WithHeadings, WithMapping
             $query->where('jenis_terapi', $this->jenisTerapi);
         }
 
-        return $query->get();
+        return $query->orderBy('tanggal', 'asc');
+    }
+
+    public function chunkSize(): int
+    {
+        return 500;
     }
 
     public function headings(): array

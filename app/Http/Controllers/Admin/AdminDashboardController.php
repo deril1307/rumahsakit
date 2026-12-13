@@ -11,7 +11,6 @@ use Illuminate\Http\Request;
 use Spatie\Permission\Models\Role;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Artisan; 
 use Barryvdh\DomPDF\Facade\Pdf; 
 use Carbon\Carbon;
 
@@ -26,41 +25,24 @@ class AdminDashboardController extends Controller
      */
     public function index()
     {
-        // ============================================================
-        // === TAMBAHAN: AUTO BATALKAN JADWAL SAAT MEMBUKA DASHBOARD ===
-        // ============================================================
-        // Ini akan menjalankan perintah 'jadwal:auto-batal' di background
-        Artisan::call('jadwal:auto-batal');
-        // ============================================================
-
-        // 1. Statistik Ringkas
+        // 1. Statistik Ringkas (pakai toDateString agar index kolom tanggal tetap terpakai)
         $totalPasien = Pasien::count();
         $totalTerapis = User::role('terapis')->count();
-        $jadwalHariIni = Jadwal::whereDate('tanggal', Carbon::today())->count();
+        $jadwalHariIni = Jadwal::where('tanggal', Carbon::today()->toDateString())->count();
 
-        // 2. Data untuk Form Cepat (Dropdown Jenis Terapi)
-        $jenisTerapis = JenisTerapi::all(); 
+        // 2. Data Jadwal Terbaru (Preview 5 Terakhir, hanya kolom yang dipakai view)
+        $jadwalTerbaru = Jadwal::select('id', 'pasien_id', 'user_id', 'tanggal', 'jam_mulai', 'status')
+            ->with(['pasien:id,nama', 'terapis:id,name'])
+            ->orderBy('tanggal', 'desc')
+            ->orderBy('jam_mulai', 'asc')
+            ->limit(5)
+            ->get();
 
-        // 3. Data Jadwal Terbaru (Preview 5 Terakhir)
-        $jadwalTerbaru = Jadwal::with(['pasien', 'terapis'])
-                            ->orderBy('tanggal', 'desc')
-                            ->orderBy('jam_mulai', 'asc')
-                            ->limit(5)
-                            ->get();
-
-        // 4. Data Kalender Sederhana (Opsional: Jadwal Minggu Ini)
-        $startOfWeek = Carbon::now()->startOfWeek();
-        $endOfWeek = Carbon::now()->endOfWeek();
-        $jadwalMingguIni = Jadwal::whereBetween('tanggal', [$startOfWeek, $endOfWeek])->get();
-
-        // Kirim data ke view 'admin.dashboard'
         return view('admin.dashboard', compact(
             'totalPasien',
             'totalTerapis',
             'jadwalHariIni',
-            'jenisTerapis', 
-            'jadwalTerbaru',
-            'jadwalMingguIni'
+            'jadwalTerbaru'
         ));
     }
 
@@ -365,32 +347,16 @@ class AdminDashboardController extends Controller
      */
     public function laporanIndex(Request $request)
     {
-        // 1. Ambil Filter (Default: Bulan Ini)
-        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
-        $endDate = $request->input('end_date', Carbon::now()->endOfMonth()->format('Y-m-d'));
-        $terapisId = $request->input('terapis_id');
-        $jenisTerapi = $request->input('jenis_terapi');
+        [$query, $startDate, $endDate, $terapisId, $jenisTerapi] = $this->buildLaporanQuery($request);
 
-        // 2. Query Data Real Database
-        $query = Jadwal::with(['pasien', 'terapis'])
-            ->whereBetween('tanggal', [$startDate, $endDate]);
-
-        if ($terapisId) {
-            $query->where('user_id', $terapisId);
-        }
-        if ($jenisTerapi) {
-            $query->where('jenis_terapi', $jenisTerapi);
-        }
-
-        // 3. Eksekusi Query dengan Pagination
-        // 'withQueryString()' penting agar saat klik Halaman 2, filter tanggal tidak reset
+        // Eksekusi Query dengan Pagination
         $laporan = $query->orderBy('tanggal', 'asc')
                          ->paginate(10)
                          ->withQueryString();
 
-        // 4. Data Pendukung Dropdown
-        $listTerapis = User::role('terapis')->get();
-        $listJenisTerapi = JenisTerapi::all();
+        // Data Pendukung Dropdown (ambil kolom yang dipakai saja)
+        $listTerapis = User::role('terapis')->select('id', 'name')->orderBy('name')->get();
+        $listJenisTerapi = JenisTerapi::select('id', 'nama_terapi')->orderBy('nama_terapi')->get();
 
         return view('admin.laporan', compact(
             'laporan', 'listTerapis', 'listJenisTerapi',
@@ -404,14 +370,36 @@ class AdminDashboardController extends Controller
      */
     public function exportPdf(Request $request)
     {
-        // 1. Ambil Filter (Sama persis dengan laporanIndex)
+        [$query, $startDate, $endDate] = $this->buildLaporanQuery($request);
+
+        $laporan = $query->orderBy('tanggal', 'asc')->get();
+
+        // Siapkan Data untuk View PDF
+        $data = [
+            'laporan' => $laporan,
+            'startDate' => $startDate,
+            'endDate' => $endDate,
+            'totalSesi' => $laporan->count(),
+            'totalSelesai' => $laporan->where('status', 'selesai')->count(),
+        ];
+
+        $pdf = Pdf::loadView('kepala.laporan_pdf', $data);
+        $pdf->setPaper('a4', 'landscape');
+
+        return $pdf->stream('Laporan-Jadwal-Admin.pdf');
+    }
+
+    /**
+     * Query dasar bersama untuk halaman laporan & ekspor PDF admin.
+     */
+    private function buildLaporanQuery(Request $request): array
+    {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->endOfMonth()->format('Y-m-d'));
         $terapisId = $request->input('terapis_id');
         $jenisTerapi = $request->input('jenis_terapi');
 
-        // 2. Query Data
-        $query = Jadwal::with(['pasien', 'terapis'])
+        $query = Jadwal::with(['pasien:id,nama,no_rm', 'terapis:id,name'])
             ->whereBetween('tanggal', [$startDate, $endDate]);
 
         if ($terapisId) {
@@ -421,24 +409,7 @@ class AdminDashboardController extends Controller
             $query->where('jenis_terapi', $jenisTerapi);
         }
 
-        $laporan = $query->orderBy('tanggal', 'asc')->get();
-
-        // 3. Siapkan Data untuk View PDF
-        // Kita gunakan view yang sudah ada (milik Kepala Instalasi) agar efisien
-        $data = [
-            'laporan' => $laporan,
-            'startDate' => $startDate,
-            'endDate' => $endDate,
-            'totalSesi' => $laporan->count(),
-            'totalSelesai' => $laporan->where('status', 'selesai')->count(),
-        ];
-
-        // 4. Generate PDF
-        $pdf = Pdf::loadView('kepala.laporan_pdf', $data);
-        $pdf->setPaper('a4', 'landscape');
-
-        // 5. Stream PDF ke Browser
-        return $pdf->stream('Laporan-Jadwal-Admin.pdf');
+        return [$query, $startDate, $endDate, $terapisId, $jenisTerapi];
     }
 
     /**

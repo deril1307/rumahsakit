@@ -91,7 +91,7 @@
                                 @forelse($laporan as $row)
                                     <tr class="border-b border-gray-300 hover:bg-gray-50 transition">
                                         <td class="border border-gray-300 py-3 px-4 text-center font-bold">
-                                            {{ $loop->iteration }}</td>
+                                            {{ ($laporan->currentPage() - 1) * $laporan->perPage() + $loop->iteration }}</td>
                                         <td class="border border-gray-300 py-3 px-4">
                                             <div class="font-bold text-gray-700">{{ \Carbon\Carbon::parse($row->tanggal)->translatedFormat('d/m/Y') }}
                                             </div>
@@ -136,6 +136,10 @@
                                 @endforelse
                             </tbody>
                         </table>
+                    </div>
+
+                    <div class="mt-4">
+                        {{ $laporan->links() }}
                     </div>
 
                     {{-- RINGKASAN / SUMMARY (WARNA TEKS DIHAPUS) --}}

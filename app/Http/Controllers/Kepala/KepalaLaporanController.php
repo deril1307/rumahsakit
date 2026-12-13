@@ -16,43 +16,35 @@ class KepalaLaporanController extends Controller
      */
     public function index(Request $request)
     {
-        // 1. Ambil Input Filter
-        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
-        $endDate = $request->input('end_date', Carbon::now()->endOfMonth()->format('Y-m-d'));
-        $terapisId = $request->input('terapis_id');
-        $status = $request->input('status');
+        [$query, $startDate, $endDate, $terapisId, $status] = $this->buildLaporanQuery($request);
 
-        // 2. Query Data Jadwal
-        $query = Jadwal::with(['pasien', 'terapis'])
-            ->whereBetween('tanggal', [$startDate, $endDate]);
+        // Ringkasan statistik dihitung via 1 query agregat di DB (tanpa memuat semua baris ke RAM)
+        $summary = (clone $query)
+            ->selectRaw("
+                COUNT(*) as total_sesi,
+                SUM(status = 'selesai') as total_selesai,
+                SUM(status = 'batal') as total_batal
+            ")
+            ->first();
 
-        // Filter by Terapis (jika dipilih)
-        if ($terapisId) {
-            $query->where('user_id', $terapisId);
-        }
+        $totalSesi = (int) ($summary->total_sesi ?? 0);
+        $totalSelesai = (int) ($summary->total_selesai ?? 0);
+        $totalBatal = (int) ($summary->total_batal ?? 0);
 
-        // Filter by Status (jika dipilih)
-        if ($status) {
-            $query->where('status', $status);
-        }
+        // Tabel dipaginasi agar tetap ringan saat data banyak
+        $laporan = $query->orderBy('tanggal', 'asc')
+                         ->paginate(25)
+                         ->withQueryString();
 
-        // Urutkan data
-        $laporan = $query->orderBy('tanggal', 'asc')->get();
-
-        // 3. Data Pendukung untuk Dropdown Filter
-        $listTerapis = User::role('terapis')->get();
-
-        // 4. Hitung Statistik Ringkas untuk Header Laporan
-        $totalSesi = $laporan->count();
-        $totalSelesai = $laporan->where('status', 'selesai')->count();
-        $totalBatal = $laporan->where('status', 'batal')->count();
+        // Data Pendukung untuk Dropdown Filter
+        $listTerapis = User::role('terapis')->select('id', 'name')->orderBy('name')->get();
 
         return view('kepala.laporan', compact(
-            'laporan', 
-            'listTerapis', 
-            'startDate', 
-            'endDate', 
-            'terapisId', 
+            'laporan',
+            'listTerapis',
+            'startDate',
+            'endDate',
+            'terapisId',
             'status',
             'totalSesi',
             'totalSelesai',
@@ -65,25 +57,10 @@ class KepalaLaporanController extends Controller
      */
     public function cetakPdf(Request $request)
     {
-        // Ambil filter yang sama persis dengan index
-        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
-        $endDate = $request->input('end_date', Carbon::now()->endOfMonth()->format('Y-m-d'));
-        $terapisId = $request->input('terapis_id');
-        $status = $request->input('status');
-
-        $query = Jadwal::with(['pasien', 'terapis'])
-            ->whereBetween('tanggal', [$startDate, $endDate]);
-
-        if ($terapisId) {
-            $query->where('user_id', $terapisId);
-        }
-        if ($status) {
-            $query->where('status', $status);
-        }
+        [$query, $startDate, $endDate] = $this->buildLaporanQuery($request);
 
         $laporan = $query->orderBy('tanggal', 'asc')->get();
 
-        // Siapkan data untuk view PDF
         $data = [
             'laporan' => $laporan,
             'startDate' => $startDate,
@@ -92,10 +69,33 @@ class KepalaLaporanController extends Controller
             'totalSelesai' => $laporan->where('status', 'selesai')->count(),
         ];
 
-        // Generate PDF
         $pdf = Pdf::loadView('kepala.laporan_pdf', $data);
-        $pdf->setPaper('a4', 'landscape'); // Landscape agar muat banyak kolom
+        $pdf->setPaper('a4', 'landscape');
 
         return $pdf->stream('Laporan-Rehab-Medik.pdf');
+    }
+
+    /**
+     * Query dasar bersama untuk halaman laporan & cetak PDF Kepala.
+     */
+    private function buildLaporanQuery(Request $request): array
+    {
+        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
+        $endDate = $request->input('end_date', Carbon::now()->endOfMonth()->format('Y-m-d'));
+        $terapisId = $request->input('terapis_id');
+        $status = $request->input('status');
+
+        $query = Jadwal::with(['pasien:id,nama,no_rm', 'terapis:id,name'])
+            ->whereBetween('tanggal', [$startDate, $endDate]);
+
+        if ($terapisId) {
+            $query->where('user_id', $terapisId);
+        }
+
+        if ($status) {
+            $query->where('status', $status);
+        }
+
+        return [$query, $startDate, $endDate, $terapisId, $status];
     }
 }

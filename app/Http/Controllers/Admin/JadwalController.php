@@ -11,7 +11,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 use Barryvdh\DomPDF\Facade\Pdf;
-use Illuminate\Support\Facades\Artisan;
 // PENTING: Import Kedua Class Notifikasi
 use App\Notifications\JadwalBaruNotification;
 use App\Notifications\JadwalUpdateNotification;
@@ -23,56 +22,59 @@ class JadwalController extends Controller
      */
     public function index(Request $request)
     {
-        // Auto batalkan jadwal telat
-        Artisan::call('jadwal:auto-batal');
-
         // Ambil input pencarian dan filter
         $search = $request->input('search');
         $filter = $request->input('filter'); 
 
         // Query Dasar
-        $query = Jadwal::with(['pasien', 'terapis']);
+        $query = Jadwal::with(['pasien:id,nama,no_rm', 'terapis:id,name']);
 
-        // 1. LOGIKA PENCARIAN (DIPERBARUI)
-        // Sekarang mencari di Nama Pasien ATAU Jenis Terapi
+        // 1. LOGIKA PENCARIAN
         if ($search) {
             $query->where(function($q) use ($search) {
-                // Cari berdasarkan Nama Pasien
                 $q->whereHas('pasien', function ($subQ) use ($search) {
                     $subQ->where('nama', 'like', "%{$search}%");
                 })
-                // ATAU Cari berdasarkan Jenis Terapi
                 ->orWhere('jenis_terapi', 'like', "%{$search}%");
             });
         }
 
-        // 2. Logika Filter Waktu
+        // 2. Logika Filter Waktu (gunakan where/whereBetween langsung agar index tanggal terpakai)
         switch ($filter) {
             case 'hari_ini':
-                $query->whereDate('tanggal', Carbon::today());
+                $query->where('tanggal', Carbon::today()->toDateString());
                 break;
             case 'minggu_ini': // Seminggu ke belakang (Last 7 Days)
-                $query->whereBetween('tanggal', [Carbon::today()->subDays(7), Carbon::today()]);
+                $query->whereBetween('tanggal', [
+                    Carbon::today()->subDays(7)->toDateString(),
+                    Carbon::today()->toDateString(),
+                ]);
                 break;
             case 'bulan_ini': // Bulan ini (Current Month)
-                $query->whereMonth('tanggal', Carbon::now()->month)
-                      ->whereYear('tanggal', Carbon::now()->year);
+                $query->whereBetween('tanggal', [
+                    Carbon::now()->startOfMonth()->toDateString(),
+                    Carbon::now()->endOfMonth()->toDateString(),
+                ]);
                 break;
             case 'bulan_lalu': // Bulan kemarin (Last Month)
-                 $query->whereMonth('tanggal', Carbon::now()->subMonth()->month)
-                       ->whereYear('tanggal', Carbon::now()->subMonth()->year);
+                $lastMonth = Carbon::now()->subMonth();
+                $query->whereBetween('tanggal', [
+                    $lastMonth->copy()->startOfMonth()->toDateString(),
+                    $lastMonth->copy()->endOfMonth()->toDateString(),
+                ]);
                 break;
             case '6_bulan': // 6 Bulan terakhir
-                $query->whereBetween('tanggal', [Carbon::today()->subMonths(6), Carbon::today()]);
+                $query->whereBetween('tanggal', [
+                    Carbon::today()->subMonths(6)->toDateString(),
+                    Carbon::today()->toDateString(),
+                ]);
                 break;
-            // Default tidak ada filter waktu khusus (menampilkan semua sejarah)
         }
 
         // 3. Logika Pengurutan (Sorting)
         if ($filter == 'terlama') {
             $query->orderBy('tanggal', 'asc')->orderBy('jam_mulai', 'asc');
         } else {
-            // Default: Terbaru
             $query->orderBy('tanggal', 'desc')->orderBy('jam_mulai', 'asc');
         }
 
@@ -84,11 +86,7 @@ class JadwalController extends Controller
 
     public function create()
     {
-        $pasiens = Pasien::all();
-        $terapis = User::role('terapis')->get(); 
-        $jenisTerapis = JenisTerapi::all();
-
-        return view('admin.jadwal.create', compact('pasiens', 'terapis', 'jenisTerapis'));
+        return view('admin.jadwal.create', $this->getFormOptions());
     }
 
    public function store(Request $request)
@@ -105,60 +103,62 @@ class JadwalController extends Controller
         ]);
 
         try {
-            DB::beginTransaction();
             $tanggal = Carbon::parse($request->tanggal);
             $jamMulai = $request->jam_mulai;
             $jamSelesai = $request->jam_selesai;
+            $totalPertemuan = $request->generate_bulan ? 8 : 1;
 
-            // --- LOGIKA: 8x Pertemuan (1 Paket) atau 1x Saja ---
-            $totalPertemuan = $request->generate_bulan ? 8 : 1; 
-            
+            // Susun seluruh tanggal pertemuan terlebih dahulu agar cek bentrok cukup 1-2 query
+            $dateStrings = [];
             for ($i = 0; $i < $totalPertemuan; $i++) {
-                $tanggalFormat = $tanggal->format('Y-m-d');
-
-                // ---------------------------------------------------------
-                // 1. CEK BENTROK TERAPIS
-                // (Terapis tidak boleh menangani 2 pasien di jam yang sama)
-                // ---------------------------------------------------------
-
-                $bentrokTerapis = Jadwal::where('user_id', $request->user_id)
-                    ->where('tanggal', $tanggalFormat)
-                    ->where('status', '!=', 'batal') 
-                    ->where(function ($query) use ($jamMulai, $jamSelesai) {
-                        // Logika Overlap Modern & Akurat
-                        $query->where('jam_mulai', '<', $jamSelesai)
-                              ->where('jam_selesai', '>', $jamMulai);
-                    })
-                    ->exists();
-
-                if ($bentrokTerapis) {
-                    DB::rollBack();
-                    return back()->withInput()->withErrors(['user_id' => "Terapis sudah ada jadwal lain pada tanggal " . $tanggal->format('d-m-Y') . " di jam tersebut."]);
-                }
-
-                // ---------------------------------------------------------
-                // 2. CEK BENTROK RUANGAN 
-                // (Ruangan tidak boleh dipakai 2 orang berbeda di jam sama)
-                // ---------------------------------------------------------
-                if ($request->filled('ruangan')) {
-                    $bentrokRuangan = Jadwal::where('ruangan', $request->ruangan)
-                        ->where('tanggal', $tanggalFormat)
-                        ->where('status', '!=', 'batal')
-                        ->where(function ($query) use ($jamMulai, $jamSelesai) {
-                            $query->where('jam_mulai', '<', $jamSelesai)
-                                  ->where('jam_selesai', '>', $jamMulai);
-                        })
-                        ->exists();
-
-                    if ($bentrokRuangan) {
-                        DB::rollBack();
-                        return back()->withInput()->withErrors(['ruangan' => "Ruangan '$request->ruangan' sudah terpakai pada tanggal " . $tanggal->format('d-m-Y') . " jam segitu. Harap pilih ruangan lain."]);
+                $dateStrings[] = $tanggal->toDateString();
+                if ($request->generate_bulan) {
+                    $tanggal->addDays(3);
+                    if ($tanggal->isSunday()) {
+                        $tanggal->addDay();
                     }
                 }
+            }
 
-                // ---------------------------------------------------------
-                // 3. SIMPAN JADWAL
-                // ---------------------------------------------------------
+            // 1. CEK BENTROK TERAPIS (1 query untuk semua tanggal)
+            $bentrokTerapisDate = Jadwal::where('user_id', $request->user_id)
+                ->whereIn('tanggal', $dateStrings)
+                ->where('status', '!=', 'batal')
+                ->where('jam_mulai', '<', $jamSelesai)
+                ->where('jam_selesai', '>', $jamMulai)
+                ->orderBy('tanggal')
+                ->value('tanggal');
+
+            if ($bentrokTerapisDate) {
+                return back()->withInput()->withErrors([
+                    'user_id' => 'Terapis sudah ada jadwal lain pada tanggal ' . Carbon::parse($bentrokTerapisDate)->format('d-m-Y') . ' di jam tersebut.',
+                ]);
+            }
+
+            // 2. CEK BENTROK RUANGAN (1 query untuk semua tanggal)
+            if ($request->filled('ruangan')) {
+                $bentrokRuanganDate = Jadwal::where('ruangan', $request->ruangan)
+                    ->whereIn('tanggal', $dateStrings)
+                    ->where('status', '!=', 'batal')
+                    ->where('jam_mulai', '<', $jamSelesai)
+                    ->where('jam_selesai', '>', $jamMulai)
+                    ->orderBy('tanggal')
+                    ->value('tanggal');
+
+                if ($bentrokRuanganDate) {
+                    return back()->withInput()->withErrors([
+                        'ruangan' => "Ruangan '$request->ruangan' sudah terpakai pada tanggal " . Carbon::parse($bentrokRuanganDate)->format('d-m-Y') . ' jam segitu. Harap pilih ruangan lain.',
+                    ]);
+                }
+            }
+
+            // Ambil data terapis & pasien sekali saja di luar loop
+            $terapis = User::select('id', 'name')->find($request->user_id);
+            $pasien = Pasien::select('id', 'nama')->find($request->pasien_id);
+
+            DB::beginTransaction();
+
+            foreach ($dateStrings as $tanggalFormat) {
                 $jadwalBaru = Jadwal::create([
                     'pasien_id' => $request->pasien_id,
                     'user_id' => $request->user_id,
@@ -170,18 +170,10 @@ class JadwalController extends Controller
                     'status' => 'terjadwal',
                 ]);
 
-                // Notifikasi (SUDAH DIPERBAIKI: UNCOMMENT)
-                $terapis = User::find($request->user_id);
                 if ($terapis) {
+                    // Tempel relasi pasien yang sudah diambil agar Notification tidak memicu query lazy-load
+                    $jadwalBaru->setRelation('pasien', $pasien);
                     $terapis->notify(new JadwalBaruNotification($jadwalBaru));
-                }
-
-                // LOGIKA UNTUK TANGGAL BERIKUTNYA (GENERATE BULAN)
-                if ($request->generate_bulan) {
-                    $tanggal->addDays(3); // Tambah 3 hari
-                    if ($tanggal->isSunday()) {
-                        $tanggal->addDay(); // Skip minggu
-                    }
                 }
             }
 
@@ -198,11 +190,11 @@ class JadwalController extends Controller
     public function edit($id)
     {
         $jadwal = Jadwal::findOrFail($id);
-        $pasiens = Pasien::all(); 
-        $terapis = User::role('terapis')->get();  
-        $jenisTerapis = JenisTerapi::all();
 
-        return view('admin.jadwal.edit', compact('jadwal', 'pasiens', 'terapis', 'jenisTerapis'));
+        return view('admin.jadwal.edit', array_merge(
+            ['jadwal' => $jadwal],
+            $this->getFormOptions()
+        ));
     }
 
     /**
@@ -278,9 +270,10 @@ class JadwalController extends Controller
             'status' => $request->status,
         ]);
 
-        // Notifikasi Update (SUDAH DIPERBAIKI: UNCOMMENT)
-        $terapis = User::find($request->user_id);
+        // Notifikasi Update
+        $terapis = User::select('id', 'name')->find($request->user_id);
         if ($terapis) {
+            $jadwal->loadMissing('pasien:id,nama');
             $terapis->notify(new JadwalUpdateNotification($jadwal));
         }
 
@@ -346,6 +339,18 @@ class JadwalController extends Controller
         $pdf = Pdf::loadView('admin.jadwal.pdf', $data);
         $pdf->setPaper('a4', 'portrait'); 
         return $pdf->stream('Jadwal-Terapi-' . $jadwalDipilih->pasien->no_rm . '.pdf');
+    }
+
+    /**
+     * Ambil opsi dropdown form jadwal dengan kolom minimal saja.
+     */
+    private function getFormOptions(): array
+    {
+        return [
+            'pasiens' => Pasien::select('id', 'nama', 'no_rm')->orderBy('nama')->get(),
+            'terapis' => User::role('terapis')->select('id', 'name', 'spesialisasi')->orderBy('name')->get(),
+            'jenisTerapis' => JenisTerapi::select('id', 'nama_terapi')->orderBy('nama_terapi')->get(),
+        ];
     }
 
     

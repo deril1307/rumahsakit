@@ -13,28 +13,25 @@ class KepalaDashboardController extends Controller
 {
     public function index()
     {
-        // Kita ambil statistik untuk BULAN INI agar relevan
-        $startOfMonth = Carbon::now()->startOfMonth();
-        $endOfMonth = Carbon::now()->endOfMonth();
+        // Statistik untuk BULAN INI dalam 1 query agregat
+        $startOfMonth = Carbon::now()->startOfMonth()->toDateString();
+        $endOfMonth = Carbon::now()->endOfMonth()->toDateString();
 
-        // 1. Total Kunjungan/Sesi Terapi Bulan Ini
-        $totalSesi = Jadwal::whereBetween('tanggal', [$startOfMonth, $endOfMonth])->count();
+        $stats = Jadwal::whereBetween('tanggal', [$startOfMonth, $endOfMonth])
+            ->selectRaw("
+                COUNT(*) as total_sesi,
+                SUM(status = 'selesai') as sesi_selesai,
+                SUM(status = 'batal') as sesi_batal,
+                SUM(status IN ('terjadwal', 'pending')) as sesi_pending,
+                COUNT(DISTINCT pasien_id) as total_pasien
+            ")
+            ->first();
 
-        // 2. Status Terapi Bulan Ini
-        $sesiSelesai = Jadwal::whereBetween('tanggal', [$startOfMonth, $endOfMonth])
-                            ->where('status', 'selesai')->count();
-        
-        $sesiBatal = Jadwal::whereBetween('tanggal', [$startOfMonth, $endOfMonth])
-                            ->where('status', 'batal')->count();
-        
-        $sesiPending = Jadwal::whereBetween('tanggal', [$startOfMonth, $endOfMonth])
-                            ->whereIn('status', ['terjadwal', 'pending'])->count();
-
-        // 3. Total Pasien Unik (Jumlah orang yang berbeda yang datang bulan ini)
-        // Kita ambil pasien_id dari jadwal bulan ini, lalu hitung yang unik
-        $totalPasien = Jadwal::whereBetween('tanggal', [$startOfMonth, $endOfMonth])
-                            ->distinct('pasien_id')
-                            ->count('pasien_id');
+        $totalSesi = (int) ($stats->total_sesi ?? 0);
+        $sesiSelesai = (int) ($stats->sesi_selesai ?? 0);
+        $sesiBatal = (int) ($stats->sesi_batal ?? 0);
+        $sesiPending = (int) ($stats->sesi_pending ?? 0);
+        $totalPasien = (int) ($stats->total_pasien ?? 0);
 
         return view('kepala.dashboard', compact(
             'totalSesi',
