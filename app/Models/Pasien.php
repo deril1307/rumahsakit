@@ -13,16 +13,13 @@ use Illuminate\Database\Eloquent\Model;
 use Carbon\Carbon;
 
 /**
- * @property Carbon|null $tgl_lahir  
+ * @property Carb2on|null $tgl_lahir  
  */
 
 class Pasien extends Model
 {
 
     use HasFactory;
-
-
-
     /**
 
      * The attributes that are mass assignable.

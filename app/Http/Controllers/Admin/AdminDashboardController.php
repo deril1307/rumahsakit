@@ -11,7 +11,6 @@ use Illuminate\Http\Request;
 use Spatie\Permission\Models\Role;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
-// TAMBAHAN: Import Facade Artisan agar bisa menjalankan perintah command
 use Illuminate\Support\Facades\Artisan; 
 use Barryvdh\DomPDF\Facade\Pdf; 
 use Carbon\Carbon;
@@ -33,9 +32,6 @@ class AdminDashboardController extends Controller
         // Ini akan menjalankan perintah 'jadwal:auto-batal' di background
         Artisan::call('jadwal:auto-batal');
         // ============================================================
-
-
-        // Mengambil Data Real untuk Dashboard ---
 
         // 1. Statistik Ringkas
         $totalPasien = Pasien::count();
@@ -101,7 +97,6 @@ class AdminDashboardController extends Controller
     public function destroy(User $user)
     {
         $user->delete();
-
         return redirect()->route('admin.users.index')
             ->with('success', 'User berhasil dihapus.');
     }
@@ -220,8 +215,8 @@ class AdminDashboardController extends Controller
     {
         try {
             $search = $request->input('search');
-            $alpha  = $request->input('alpha');  // Filter Abjad
-            $status = $request->input('status'); // Filter Status
+            $alpha  = $request->input('alpha'); 
+            $status = $request->input('status'); 
 
             $terapisList = User::role('terapis')
                 // 1. Filter Pencarian Teks

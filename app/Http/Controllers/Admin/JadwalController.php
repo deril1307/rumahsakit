@@ -19,7 +19,7 @@ use App\Notifications\JadwalUpdateNotification;
 class JadwalController extends Controller
 {
     /**
-     * Menampilkan daftar jadwal (Kalender/List)
+     * Menampilkan daftar jadwal 
      */
     public function index(Request $request)
     {
@@ -28,7 +28,7 @@ class JadwalController extends Controller
 
         // Ambil input pencarian dan filter
         $search = $request->input('search');
-        $filter = $request->input('filter'); // Input baru dari dropdown
+        $filter = $request->input('filter'); 
 
         // Query Dasar
         $query = Jadwal::with(['pasien', 'terapis']);
@@ -100,13 +100,12 @@ class JadwalController extends Controller
             'tanggal' => 'required|date',
             'jam_mulai' => 'required|date_format:H:i',
             'jam_selesai' => 'required|date_format:H:i|after:jam_mulai',
-            'ruangan' => 'nullable|string', // Ruangan opsional, tapi kalau diisi akan divalidasi
+            'ruangan' => 'nullable|string', 
             'generate_bulan' => 'nullable|boolean',
         ]);
 
         try {
             DB::beginTransaction();
-
             $tanggal = Carbon::parse($request->tanggal);
             $jamMulai = $request->jam_mulai;
             $jamSelesai = $request->jam_selesai;
@@ -121,9 +120,10 @@ class JadwalController extends Controller
                 // 1. CEK BENTROK TERAPIS
                 // (Terapis tidak boleh menangani 2 pasien di jam yang sama)
                 // ---------------------------------------------------------
+
                 $bentrokTerapis = Jadwal::where('user_id', $request->user_id)
                     ->where('tanggal', $tanggalFormat)
-                    ->where('status', '!=', 'batal') // Abaikan yang sudah batal
+                    ->where('status', '!=', 'batal') 
                     ->where(function ($query) use ($jamMulai, $jamSelesai) {
                         // Logika Overlap Modern & Akurat
                         $query->where('jam_mulai', '<', $jamSelesai)
@@ -137,7 +137,7 @@ class JadwalController extends Controller
                 }
 
                 // ---------------------------------------------------------
-                // 2. CEK BENTROK RUANGAN (BARU)
+                // 2. CEK BENTROK RUANGAN 
                 // (Ruangan tidak boleh dipakai 2 orang berbeda di jam sama)
                 // ---------------------------------------------------------
                 if ($request->filled('ruangan')) {
@@ -198,8 +198,8 @@ class JadwalController extends Controller
     public function edit($id)
     {
         $jadwal = Jadwal::findOrFail($id);
-        $pasiens = Pasien::all();
-        $terapis = User::role('terapis')->get(); 
+        $pasiens = Pasien::all(); 
+        $terapis = User::role('terapis')->get();  
         $jenisTerapis = JenisTerapi::all();
 
         return view('admin.jadwal.edit', compact('jadwal', 'pasiens', 'terapis', 'jenisTerapis'));
